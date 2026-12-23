@@ -1,0 +1,237 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>SDR team reports</title>
+<style>
+:root{--bg:#fff;--panel:#f9f7f5;--line:#e3e1dc;--ink:#121212;--mute:#63605c;--a:#1f7a4d;--b:#a86800;--c:#b3362c;--accent:linear-gradient(90deg,#583f54,#5100fe)}
+@media (prefers-color-scheme:dark){:root{color-scheme:dark;--bg:#121212;--panel:#201d1b;--line:#3b3733;--ink:#f9f7f5;--mute:#b3aea8;--a:#5ccf94;--b:#e5ac45;--c:#ff8478;--accent:#f9f7f5}}
+*{box-sizing:border-box}
+[hidden]{display:none!important}
+body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.5 Inter,system-ui,sans-serif}
+main{max-width:1040px;margin:auto;padding:20px 16px 60px}
+h1{font:400 30px/1.1 "Bakbak One",Inter,system-ui,sans-serif;text-transform:uppercase;margin:0 0 14px}
+h2{font-size:19px;margin:30px 0 8px}
+h3{font-size:15px;margin:0 0 8px}
+.row{display:flex;flex-wrap:wrap;gap:10px;align-items:end;margin-bottom:8px}
+nav{display:flex;gap:18px;border-bottom:1px solid var(--line);margin-top:16px}
+nav button{border:0;border-bottom:3px solid transparent;background:none;padding:8px 0;border-radius:0}
+nav button[aria-selected=true]{border-image:var(--accent) 1;font-weight:700}
+button,input,select,textarea{font:inherit;color:var(--ink);background:var(--bg);border:1px solid var(--line);border-radius:6px;padding:6px 10px}
+button{cursor:pointer}
+:focus-visible{outline:2px solid var(--ink);outline-offset:2px}
+label{display:flex;flex-direction:column;font-size:13px;color:var(--mute);gap:3px}
+textarea{width:100%;min-height:64px}
+form{background:var(--panel);border:1px solid var(--line);border-radius:8px;padding:14px;margin:8px 0}
+.scroll{overflow-x:auto}
+table{width:100%;border-collapse:collapse;font-variant-numeric:tabular-nums}
+th,td{text-align:left;padding:7px 12px 7px 0;border-bottom:1px solid var(--line);vertical-align:top}
+th{font-size:13px;color:var(--mute);font-weight:500}
+td.text{white-space:pre-wrap;min-width:180px}
+.stats{display:flex;gap:32px;flex-wrap:wrap;background:var(--panel);border:1px solid var(--line);border-radius:8px;padding:14px}
+.stats b{display:block;font-size:34px;line-height:1.1;font-variant-numeric:tabular-nums}
+.A{color:var(--a)}.B{color:var(--b)}.C{color:var(--c)}
+.mute{color:var(--mute)}
+.up{color:var(--a)}.down{color:var(--c)}.note{color:var(--b)}
+a{color:inherit}
+#msg:not(:empty){position:sticky;top:8px;background:var(--panel);border:1px solid var(--mute);border-radius:6px;padding:8px 12px;margin-bottom:12px}
+</style>
+</head>
+<body>
+<main>
+<div id="msg" role="status"></div>
+<h1>SDR team reports</h1>
+<form id="signin" hidden>
+  <div class="row"><label>Your passcode<input type="password" id="code" autocomplete="current-password" required></label><button>Sign in</button></div>
+</form>
+<div id="app" hidden>
+  <p id="who" class="mute"></p>
+  <div class="row">
+    <button id="reload">Refresh</button>
+    <button id="signout">Sign out</button>
+  </div>
+  <nav id="tabs"></nav>
+  <div id="picker" class="row" style="margin-top:14px"><label>Date<input type="date" id="date"></label></div>
+  <div id="view"></div>
+</div>
+</main>
+<script>
+const $=id=>document.getElementById(id);
+const esc=s=>String(s??"").replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+const iso=d=>`${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,"0")}-${String(d.getDate()).padStart(2,"0")}`;
+const parse=s=>new Date(s+"T12:00:00");
+const add=(s,n)=>{const d=parse(s);d.setDate(d.getDate()+n);return iso(d)};
+const monday=s=>add(s,-((parse(s).getDay()+6)%7));
+const us=s=>`${s.slice(5,7)}/${s.slice(8)}/${s.slice(0,4)}`; // shown as 12/23/2026
+const say=t=>$("msg").textContent=t;
+
+let month=null,week=null; // set on first render
+let code=sessionStorage.getItem("code")||"",me=null,tab="Daily",drafts={};
+
+async function api(extra={}){
+  try{
+    const res=await fetch("/api",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({code,op:"load",...extra})});
+    const out=await res.json().catch(()=>({}));
+    if(res.status===401)signOut();
+    if(!res.ok){say(out.error||(res.status===429?"Too many requests. Wait a minute and try again.":"The server had a problem. Try again."));return false}
+    me=out;sessionStorage.setItem("code",code);say(extra.op?"Saved.":"");show();return true;
+  }catch(e){say("Couldn't reach the server. Your text is still here, so try again.");return false}
+}
+function signOut(){sessionStorage.removeItem("code");code="";me=null;drafts={};$("view").innerHTML="";$("app").hidden=true;$("signin").hidden=false}
+function show(){
+  $("signin").hidden=true;$("app").hidden=false;
+  $("who").textContent=me.lead?"Sydney's view: all three teams":`Manager view: ${me.teams[me.user].name}'s team`;
+  render();
+}
+
+// ---- numbers ----
+const pct=(n,d)=>d?Math.round(n/d*100):null;
+function stats(ids,from,to){
+  const inRange=d=>d>=from&&d<=to;
+  const t={reports:0,sets:0,DM:0,NDM:0,A:0,B:0,C:0,dials:null,convos:null,talk:null,scheduled:null,held:null};
+  let sched=0,held=0;
+  for(const id of ids){
+    for(const [d,v] of Object.entries(me.teams[id].data.days)){
+      if(!inRange(d))continue;
+      t.reports++;
+      for(const k of ["DM","NDM","A","B","C"])t[k]+=v[k]??0;
+      t.sets+=(v.DM??0)+(v.NDM??0);
+      for(const k of ["dials","convos","talk","scheduled","held"])if(v[k]!=null)t[k]=Math.round(((t[k]??0)+v[k])*100)/100;
+      // Rates only use days where the number they depend on was reported.
+      if(v.scheduled!==null&&v.held!==null){sched+=v.scheduled;held+=v.held}
+    }
+  }
+  if(!t.reports)for(const k of ["sets","DM","NDM","A","B","C"])t[k]=null;
+  return {...t,dmRate:pct(t.DM,t.sets),showRate:pct(held,sched)};
+}
+const MEASURES=[["sets","Sets"],["DM","Sets with a DM"],["NDM","Sets with an NDM"],["dmRate","DM rate",1],["A","A sets"],["B","B sets"],["C","C sets"],["scheduled","Demos scheduled"],["held","Demos held"],["showRate","Show rate",1],["dials","Dials"],["convos","Convos"],["talk","Talk time (hours)"],["reports","Daily reports in"]];
+const fmt=(v,rate)=>v===null?"–":v+(rate?"%":"");
+// Fewer NDM and C sets is good. More C sets is bad; more NDM sets is only worth noting.
+const delta=(a,b,rate,key)=>{
+  if(a===null||b===null)return"–";
+  const d=Math.round((a-b)*100)/100,good=["NDM","C"].includes(key)?-d:d;
+  return `<span class="${good>0?"up":good<0?(key==="NDM"?"note":"down"):""}">${d>0?"+":""}${d}${rate?" pts":""}</span>`;
+};
+
+// ---- building blocks ----
+const table=(head,rows)=>`<div class="scroll"><table><tr>${head.map(h=>`<th>${h}</th>`).join("")}</tr>${rows.join("")}</table></div>`;
+const tr=cells=>`<tr>${cells.map(c=>`<td>${c}</td>`).join("")}</tr>`;
+const none=t=>`<p class="mute">${t}</p>`;
+const val=id=>esc(drafts[id]??"");
+const input=(id,label,type,saved)=>`<label>${label}<input id="${id}" type="${type}" ${type==="number"?`min="0" step="${id.endsWith("-talk")?"any":1}"`:""} value="${esc(drafts[id]??saved??"")}"></label>`;
+const area=(id,label,saved)=>`<label>${label}<textarea id="${id}">${esc(drafts[id]??saved??"")}</textarea></label>`;
+const select=(id,label,list)=>`<label>${label}<select id="${id}" required><option value="">Choose</option>${list.map(v=>`<option ${drafts[id]===v?"selected":""}>${esc(v)}</option>`).join("")}</select></label>`;
+const remove=id=>me.lead?"":`<button data-remove="${id}">Remove</button>`;
+const cards=t=>`<div class="stats">${[["sets","Sets"],["DM","With a DM"],["NDM","With an NDM"],["A","A sets"],["B","B sets"],["C","C sets"]].map(([k,l])=>`<div><b class="${k}">${fmt(t[k])}</b>${l}</div>`).join("")}</div>`;
+const ids=()=>Object.keys(me.teams);
+
+// ---- views ----
+function daily(date){
+  const all=stats(ids(),date,date);
+  let out=`<h2>Today at a glance</h2>${cards(all)}`;
+  if(date!==iso(new Date()))out=out.replace("Today at a glance",us(date));
+  if(me.lead)out+=`<h2>By team</h2>${table(["Manager","Daily report","Sets","DM","NDM","A","B","C","Blockers and help needed"],ids().map(id=>{
+    const t=stats([id],date,date),d=me.teams[id].data.days[date];
+    return `<tr><td>${me.teams[id].name}</td><td>${d?"In":"Not yet"}</td>${["sets","DM","NDM","A","B","C"].map(k=>`<td>${fmt(t[k])}</td>`).join("")}<td class="text">${esc(d?.blockers)}</td></tr>`}))}`;
+  if(me.lead)return out+flagged(date);
+  const d=me.teams[me.user].data.days[date];
+  const fields=list=>`<div class="row">${list.map(([k,l])=>input(`day${date}-${k}`,l,"number",d?.[k])).join("")}</div>`;
+  return out+`<h2>Your daily report ${d?'<span class="mute">submitted</span>':""}</h2><form data-type="day" data-p="day${date}">
+    <h3>Sets by who they're with</h3>${fields([["DM","DM"],["NDM","NDM"]])}
+    <h3>Sets by quality</h3>${fields([["A","A sets"],["B","B sets"],["C","C sets"]])}
+    <h3>Activity</h3>${fields([["dials","Dials"],["convos","Convos"],["talk","Talk time (hours)"],["scheduled","Demos scheduled today"],["held","Demos held today"]])}
+    ${area(`day${date}-blockers`,"Blockers and help needed",d?.blockers)}<button>Save daily report</button></form>`+flagged(date);
+}
+
+function period(date,isWeek){
+  const today=iso(new Date()),from=isWeek?week:month+"-01";
+  const last=isWeek?add(from,6):iso(new Date(+month.slice(0,4),+month.slice(5),0,12));
+  const partial=last>=today,to=partial?today:last;
+  let pFrom,pTo;
+  if(isWeek){pFrom=add(from,-7);pTo=add(to,-7)}
+  else{const e=parse(from);e.setDate(0);pFrom=iso(e).slice(0,8)+"01";pTo=partial?pFrom.slice(0,8)+String(Math.min(+to.slice(8),e.getDate())).padStart(2,"0"):iso(e)}
+  const now=stats(ids(),from,to),was=stats(ids(),pFrom,pTo),name=isWeek?"week":"month";
+  const each=me.lead?ids().map(id=>stats([id],from,to)):[];
+  const title=isWeek?`Week of ${us(from)}`:parse(from).toLocaleDateString("en-US",{month:"long",year:"numeric"});
+  let out=`<h2>${title}${partial?" to date":""}</h2>${none(`${us(from)} to ${us(to)}, compared with ${us(pFrom)} to ${us(pTo)}.`)}${cards(now)}
+  <h2>KPIs</h2>${table(["Measure",...(me.lead?ids().map(id=>me.teams[id].name.split(" ")[0]):[]),me.lead?"All teams":"This "+name,"Last "+name,"Change"],MEASURES.map(([k,l,r])=>tr([l,...each.map(t=>fmt(t[k],r)),fmt(now[k],r),fmt(was[k],r),delta(now[k],was[k],r,k)])))}`;
+  const inRange=x=>x.date>=from&&x.date<=to;
+  out+=noteLists(inRange)+(isWeek&&!me.lead?noteForm(partial?today:add(from,4)):"");
+  const kind=name+"s",key=isWeek?from:month;
+  return out+`<h2>${isWeek?"Weekly":"Monthly"} updates</h2>${ids().map(id=>{
+    const t=me.teams[id],s=t.data[kind][key],p=kind+key;
+    const fields=[["wins","Wins"],["blockers","Blockers"],["focus",`Focus for next ${name}`]];
+    if(me.lead)return `<h3>${t.name}</h3>${s?table(fields.map(f=>f[1]),[`<tr>${fields.map(([k])=>`<td class="text">${esc(s[k])}</td>`).join("")}</tr>`]):none("Not submitted yet.")}`;
+    return `<form data-type="summary" data-p="${p}" data-kind="${kind}" data-key="${key}">${fields.map(([k,l])=>area(`${p}-${k}`,l,s?.[k])).join("")}<button>Save ${isWeek?"weekly":"monthly"} update</button></form>`}).join("")}`;
+}
+
+function noteLists(filter){
+  const all=ids().flatMap(id=>me.teams[id].data.notes.filter(filter).map(n=>({...n,team:me.teams[id].name}))).sort((a,b)=>b.date.localeCompare(a.date));
+  return [["Spotlight","Spotlights"],["Concern","Areas of concern"]].map(([type,title])=>{
+    const l=all.filter(n=>n.type===type);
+    return `<h2>${title}</h2>${l.length?table(["Date","Rep","Manager","Detail",""],l.map(n=>`<tr><td>${us(n.date)}</td><td>${esc(n.rep)}</td><td>${n.team}</td><td class="text">${esc(n.text)}</td><td>${remove(n.id)}</td></tr>`)):none("Nothing logged.")}`}).join("");
+}
+const noteForm=date=>`<h2>Add a rep note</h2><form data-type="note" data-p="note" data-date="${date}"><div class="row">${select("note-rep","Rep",me.teams[me.user].reps)}${select("note-type","Type",["Spotlight","Concern"])}</div>${area("note-text","What happened")}<button>Add note</button></form>`;
+
+function flagged(date){
+  const all=ids().flatMap(id=>(me.teams[id].data.flags??[]).filter(f=>f.date<=date).map(f=>({...f,team:me.teams[id].name}))).sort((a,b)=>b.date.localeCompare(a.date));
+  let out=`<h2>Calls that need review</h2>${all.length?table(["Date",...(me.lead?["Manager"]:[]),"Rep","Call","Reason flagged","Notes",""],all.map(f=>`<tr><td>${us(f.date)}</td>${me.lead?`<td>${f.team}</td>`:""}<td>${esc(f.rep)}</td><td><a href="${esc(f.link)}" target="_blank" rel="noopener noreferrer">Open call</a></td><td class="text">${esc(f.reason)}</td><td class="text">${esc(f.notes)}</td><td>${remove(f.id)}</td></tr>`)):none("No calls flagged.")}`;
+  if(me.lead)return out;
+  return out+`<h2>Flag a call</h2><form data-type="flag" data-p="flag"><div class="row">${select("flag-rep","Rep",me.teams[me.user].reps)}${input("flag-link","Call link","url")}</div>${area("flag-reason","Reason flagged")}${area("flag-notes","Notes")}<button>Flag call</button></form>`;
+}
+
+function myTeam(){
+  const reps=me.teams[me.user].reps;
+  return `<h2>Your reps</h2>${reps.length?table(["Rep",""],reps.map(r=>`<tr><td>${esc(r)}</td><td><button data-drop="${esc(r)}">Remove</button></td></tr>`)):none("No reps yet.")}
+  <h2>Add a rep</h2><form data-type="repadd" data-p="radd"><div class="row">${input("radd-name","Full name","text")}<button>Add rep</button></div></form>
+  ${none("To move a rep to another team, remove them here and have that manager add them. Past spotlights, concerns and flagged calls stay with this team.")}`;
+}
+
+function render(){
+  if(!me)return;
+  if(me.lead&&tab==="My team")tab="Daily";
+  $("tabs").innerHTML=["Daily","Weekly","Monthly",...(me.lead?[]:["My team"])].map(t=>`<button aria-selected="${t===tab}" data-tab="${t}">${t}</button>`).join("");
+  const date=$("date").value,now=iso(new Date()).slice(0,7);
+  month??=now;
+  const thisWeek=monday(iso(new Date()));
+  week??=thisWeek;
+  $("picker").hidden=tab!=="Daily";
+  const toggle=(unit,latest)=>`<div class="row" style="margin-top:14px"><button data-${unit}="-1">Previous ${unit}</button><button data-${unit}="1" ${latest?"disabled":""}>Next ${unit}</button></div>`;
+  $("view").innerHTML=tab==="My team"?myTeam():tab==="Daily"?daily(date):tab==="Weekly"?toggle("week",week>=thisWeek)+period(date,true):toggle("month",month>=now)+period(date,false);
+}
+
+// ---- events ----
+document.addEventListener("input",e=>{if(e.target.closest("#view"))drafts[e.target.id]=e.target.value});
+document.addEventListener("submit",async e=>{
+  e.preventDefault();
+  const f=e.target;
+  if(f.id==="signin"){code=$("code").value;$("code").value="";return api()}
+  const {type,p,kind,key}=f.dataset,data={date:f.dataset.date||$("date").value,kind,key},used=[];
+  f.querySelectorAll("input,select,textarea").forEach(el=>{data[el.id.slice(p.length+1)]=el.value;used.push(el.id)});
+  const button=f.querySelector("button");button.disabled=true;
+  if(await api({op:"save",type,data})){used.forEach(i=>delete drafts[i]);render()}
+  button.disabled=false;
+});
+document.addEventListener("click",async e=>{
+  const b=e.target.closest("button");if(!b)return;
+  if(b.id==="reload")return api();
+  if(b.id==="signout"){signOut();return say("Signed out.")}
+  if(b.dataset.tab){tab=b.dataset.tab;return render()}
+  if(b.dataset.week){week=add(week,7*Number(b.dataset.week));drafts={};return render()}
+  if(b.dataset.month){const d=parse(month+"-01");d.setMonth(d.getMonth()+Number(b.dataset.month));month=iso(d).slice(0,7);drafts={};return render()}
+  if(b.dataset.drop){
+    if(!b.dataset.armed){b.dataset.armed=1;b.textContent="Confirm remove";return}
+    drafts={};api({op:"save",type:"repremove",data:{rep:b.dataset.drop}});
+  }
+  if(b.dataset.remove){
+    if(!b.dataset.armed){b.dataset.armed=1;b.textContent="Confirm remove";return}
+    api({op:"save",type:"remove",data:{id:b.dataset.remove}});
+  }
+});
+$("date").value=iso(new Date());
+$("date").onchange=()=>{if(!$("date").value)$("date").value=iso(new Date());render()};
+code?api():$("signin").hidden=false;
+</script>
+</body>
+</html>
